@@ -11,13 +11,41 @@ const cfg=window.PHOTOLINK_CONFIG||{};
 const base=String(cfg.supabaseUrl||'').replace(/\/+$/,'');
 const publicKey=String(cfg.supabaseKey||'');
 const configured=/^https:\/\/[a-z0-9-]+\.supabase\.co$/.test(base)&&(/^(sb_publishable_[A-Za-z0-9_-]+|eyJ[A-Za-z0-9_.-]+)$/.test(publicKey));
-let session=null, refreshInFlight=null, account=null, historyDB=null;
+let session=null, refreshInFlight=null, account=null, historyDB=null, restoring=false;
+const sessionKey='photolink:auth:v1:'+base+':'+location.pathname.replace(/\/index\.html$/i,'/').replace(/\/?$/,'/');
 // Reject accidental use of the legacy service_role key in the browser.
 function keyIsPublic(){if(publicKey.startsWith('sb_publishable_'))return true;try{return JSON.parse(atob(publicKey.split('.')[1].replace(/-/g,'+').replace(/_/g,'/'))).role==='anon';}catch{return false;}}
 const ready=configured&&keyIsPublic();
-function rememberSession(data){if(!data.access_token||!data.refresh_token)throw Error('Сервер авторизации вернул неполную сессию.');session={access:data.access_token,refresh:data.refresh_token,expires:Date.now()+1000*(Number(data.expires_in)||3600)};}
-async function authCall(path,body,access){let headers={apikey:publicKey,'Content-Type':'application/json'};if(access)headers.Authorization='Bearer '+access;let r;try{r=await fetch(base+'/auth/v1/'+path,{method:'POST',headers,body:body===undefined?undefined:JSON.stringify(body),cache:'no-store',credentials:'omit',signal:AbortSignal.timeout(20000)});}catch{throw Error('Нет связи с сервисом авторизации. Проверьте интернет и настройки Supabase.');}if(!r.ok)throw Error(path.includes('grant_type=password')?'Не удалось войти. Проверьте почту и пароль.':'Сессия истекла. Войдите заново.');if(r.status===204)return {};return r.json();}
-async function accessToken(){if(!session)throw Error('Сессия завершена. Войдите заново.');if(Date.now()<session.expires-60000)return session.access;if(!refreshInFlight)refreshInFlight=(async()=>{try{rememberSession(await authCall('token?grant_type=refresh_token',{refresh_token:session.refresh}));return session.access;}catch(e){session=null;throw e;}finally{refreshInFlight=null;}})();return refreshInFlight;}
+// Save only short-lived Supabase access/refresh credentials in this tab, never the password or Yandex token.
+function writeSession(){try{if(session&&!exited)sessionStorage.setItem(sessionKey,JSON.stringify(session));else sessionStorage.removeItem(sessionKey);}catch{/* Browser storage can be disabled. */}}
+function clearSession(){session=null;account=null;writeSession();}
+function loadSession(){
+  try{
+    const raw=sessionStorage.getItem(sessionKey);if(!raw)return null;
+    const saved=JSON.parse(raw);
+    if(!saved||typeof saved.access!=='string'||!saved.access||saved.access.length>16384||typeof saved.refresh!=='string'||!saved.refresh||saved.refresh.length>16384||!Number.isFinite(saved.expires)||saved.expires<=0){clearSession();return null;}
+    return {access:saved.access,refresh:saved.refresh,expires:saved.expires};
+  }catch{clearSession();return null;}
+}
+function rememberSession(data){if(typeof data.access_token!=='string'||!data.access_token||typeof data.refresh_token!=='string'||!data.refresh_token)throw Error('Сервер авторизации вернул неполную сессию.');session={access:data.access_token,refresh:data.refresh_token,expires:Date.now()+1000*(Number(data.expires_in)||3600)};writeSession();}
+async function authCall(path,body,access){
+ let headers={apikey:publicKey,'Content-Type':'application/json'};if(access)headers.Authorization='Bearer '+access;let r;
+ try{r=await fetch(base+'/auth/v1/'+path,{method:'POST',headers,body:body===undefined?undefined:JSON.stringify(body),cache:'no-store',credentials:'omit',signal:AbortSignal.timeout(20000)});}
+ catch{throw Error('Нет связи с сервисом авторизации. Проверьте интернет и настройки Supabase.');}
+ if(!r.ok){
+   const refresh=path.includes('grant_type=refresh_token'),password=path.includes('grant_type=password');
+   const invalidSession=refresh&&[400,401,403,422].includes(r.status);
+   const e=Error(invalidSession?'Сессия истекла. Войдите заново.':password&&[400,401,403,422].includes(r.status)?'Не удалось войти. Проверьте почту и пароль.':'Сервис авторизации временно недоступен. Повторите попытку.');
+   e.status=r.status;e.invalidSession=invalidSession;throw e;
+ }
+ if(r.status===204)return {};return r.json();
+}
+async function accessToken(force=false){
+ if(!session||exited)throw Error('Сессия завершена. Войдите заново.');
+ if(!force&&Date.now()<session.expires-60000)return session.access;
+ if(!refreshInFlight)refreshInFlight=(async()=>{try{const data=await authCall('token?grant_type=refresh_token',{refresh_token:session.refresh});if(exited)throw Error('Сессия завершена.');rememberSession(data);return session.access;}catch(e){if(e.invalidSession)clearSession();throw e;}finally{refreshInFlight=null;}})();
+ return refreshInFlight;
+}
 async function cloudReq(route,params={},body,auth=true){let jwt=await accessToken(),q=new URLSearchParams({...params,route}),headers={apikey:publicKey,Authorization:'Bearer '+jwt};if(auth)headers['X-Disk-Token']=validateToken();if(body)headers['Content-Type']='application/octet-stream';try{return await fetch(base+'/functions/v1/photolink?'+q,{method:'POST',headers,body,cache:'no-store',credentials:'omit',signal:AbortSignal.timeout(['upload','upload-target','download'].includes(route)?155000:35000)});}catch{throw Error('Нет связи с облачным сервером PhotoLink. Проверьте интернет, настройки Supabase и разрешённый адрес сайта.');}}
 async function responseJSON(r){let j;try{j=await r.json();}catch{throw Error('Облачный сервер вернул неожиданный ответ (HTTP '+r.status+').');}if(!r.ok||j.error)throw Error(j.error||((r.status===401)?'Сессия истекла. Войдите заново.':j.message||'Ошибка сервера (HTTP '+r.status+').'));return j;}
 function showConnection(ok,extra=''){let msg=ok?'● Облачный сервер подключён':'● Нет связи с облачным сервером';note('connBadge',msg+(extra?' · '+extra:''),ok?'good':'bad');note('localStatus',msg,ok?'good':'bad');}
@@ -28,9 +56,53 @@ function openHistory(){if(!historyDB)historyDB=new Promise((resolve,reject)=>{le
 async function historyRequest(route,p){if(!account)throw Error('Войдите в PhotoLink.');let db=await openHistory(),prefix=account.id+':',src=prefix+'v:'+p.source+':';return new Promise((resolve,reject)=>{let t=db.transaction('fingerprints',route==='claim'?'readwrite':'readonly'),s=t.objectStore('fingerprints'),result; t.onerror=t.onabort=()=>reject(Error('Не удалось сохранить или прочитать локальную историю.'));t.oncomplete=()=>resolve(result);if(route==='history'){let range=IDBKeyRange.bound(src,src+'\uffff');let r=s.getAllKeys(range);r.onsuccess=()=>{result={variants:r.result.map(k=>String(k).slice(src.length))};};return;}let keys=[src+p.variant,prefix+'p:'+p.pixels,prefix+'f:'+p.file],gets=keys.map(k=>s.get(k)),n=0;for(let r of gets)r.onsuccess=()=>{if(++n===gets.length){let accepted=gets.every(x=>x.result===undefined);if(accepted)for(let k of keys)s.put(true,k);result={accepted};}};});}
 async function req(route,params={},body,auth=true){return cloudReq(route,params,body,auth);}
 async function jreq(route,params={},body,auth=true){if(route==='history'||route==='claim')return historyRequest(route,params);return responseJSON(await cloudReq(route,params,body,auth));}
+function showLogin(message=''){
+ $('sessionScreen').classList.add('hide');$('workspace').classList.add('hide');$('loginScreen').classList.remove('hide');
+ $('setupNotice').hidden=ready;$('loginBtn').disabled=!ready;
+ note('loginStatus',message,message?'bad':'');
+}
+function showSessionScreen(message,retry=false){
+ $('loginScreen').classList.add('hide');$('workspace').classList.add('hide');$('sessionScreen').classList.remove('hide');
+ $('sessionTitle').textContent=retry?'Не удалось подключиться':'Открываем PhotoLink';
+ $('sessionMessage').textContent=message;
+ $('sessionActions').classList.toggle('hide',!retry);
+ $('sessionRetry').disabled=!retry;$('sessionOther').disabled=!retry;
+}
+async function confirmAccount(){
+ // Always validate the server-side allowlist before displaying the workspace.
+ let r=await cloudReq('health',{},undefined,false);
+ if(r.status===401){
+   await accessToken(true);
+   r=await cloudReq('health',{},undefined,false);
+ }
+ let j;
+ try{j=await responseJSON(r);}catch(e){if(r.status===401||r.status===403&&/Доступ к PhotoLink не выдан/i.test(e.message)){clearSession();}throw e;}
+ if(j.service!=='PhotoLink'||!j.user?.id)throw Error('Сервер PhotoLink не настроен.');
+ account=j.user;$('accountEmail').textContent=account.email;
+ $('loginScreen').classList.add('hide');$('sessionScreen').classList.add('hide');$('workspace').classList.remove('hide');
+ showConnection(true);render();
+}
+async function resumeSession(){
+ if(restoring)return;
+ if(!ready){showLogin();return;}
+ if(!session){session=loadSession();if(!session){showLogin();return;}}
+ restoring=true;showSessionScreen('Восстанавливаем сохранённую сессию…');
+ try{await confirmAccount();}
+ catch(e){
+   if(!session){showLogin(e.message||'Войдите заново.');}
+   else showSessionScreen((e.message||'Не удалось проверить сессию.')+' Сохранённый вход не удалён.',true);
+ }finally{restoring=false;}
+}
+$('sessionRetry').onclick=()=>resumeSession();
+$('sessionOther').onclick=()=>{if(restoring)return;clearSession();showLogin();};
 $('loginShow').onclick=()=>{let p=$('loginPassword');p.type=p.type==='password'?'text':'password';$('loginShow').textContent=p.type==='password'?'Показать':'Скрыть';};
-$('loginForm').onsubmit=async e=>{e.preventDefault();if(!ready)return;let b=$('loginBtn');if(b.disabled)return;b.disabled=true;note('loginStatus','Проверяем учётную запись…');try{rememberSession(await authCall('token?grant_type=password',{email:$('loginEmail').value.trim(),password:$('loginPassword').value}));$('loginPassword').value='';let j=await responseJSON(await cloudReq('health',{},undefined,false));if(j.service!=='PhotoLink'||!j.user?.id)throw Error('Сервер PhotoLink не настроен.');account=j.user;$('accountEmail').textContent=account.email;$('loginScreen').classList.add('hide');$('workspace').classList.remove('hide');showConnection(true);render();}catch(err){session=null;account=null;$('loginPassword').value='';note('loginStatus',err.message||'Не удалось войти.','bad');}finally{b.disabled=false;}};
-if(!ready){$('setupNotice').hidden=false;$('loginBtn').disabled=true;}
+$('loginForm').onsubmit=async e=>{
+ e.preventDefault();if(!ready||restoring)return;let b=$('loginBtn');if(b.disabled)return;
+ b.disabled=true;note('loginStatus','Проверяем учётную запись…');
+ try{rememberSession(await authCall('token?grant_type=password',{email:$('loginEmail').value.trim(),password:$('loginPassword').value}));$('loginPassword').value='';await resumeSession();}
+ catch(err){clearSession();showLogin(err.message||'Не удалось войти.');}
+ finally{$('loginPassword').value='';b.disabled=!ready;}
+};
 function size(n){return n>=1048576?(n/1048576).toFixed(1)+' МБ':Math.ceil(n/1024)+' КБ';}
 function add(list){if(busy||batch||processing||checking)return;let skipped=0,added=0;for(let f of list){if(files.length>=100||!/\.(jpg|jpeg|png|webp)$/i.test(f.name)||f.size<=0||f.size>max){skipped++;continue;}let url=URL.createObjectURL(f);let item={original:f,originalPreview:url,file:f,preview:url,processed:false,prepError:'',status:'Ожидает обработки',link:'',direct:'',error:'',path:''};files.push(item);if(!selected)selected=item;added++;}if(added){prepMode='pending';note('prepMsg','');}note('fileMsg',skipped?'Пропущено: '+skipped+' (тип, размер или лимит файлов).':'',skipped?'bad':'');render();}
 function el(tag,cls,text){let e=document.createElement(tag);if(cls)e.className=cls;if(text!==undefined)e.textContent=text;return e;}
@@ -62,7 +134,7 @@ for(let id of ['separator','custom','mode'])$(id).addEventListener('input',()=>{
 $('copy').onclick=async()=>{let text=$('output').value;try{await navigator.clipboard.writeText(text);}catch{let a=$('output');a.focus();a.select();if(!document.execCommand('copy')){note('outputStatus','Нажмите Ctrl+C, чтобы скопировать выделенный текст.','bad');return;}}note('outputStatus','Строка скопирована.','good');};
 function save(text,name,type){let url=URL.createObjectURL(new Blob([text],{type})),a=el('a');a.href=url;a.download=name;document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),2000);}
 $('txt').onclick=()=>save($('output').value,'PhotoLink-links.txt','text/plain;charset=utf-8');const csvCell=s=>'"'+String(s).replace(/^[=+\-@\t\r]/,"'$&").replace(/"/g,'""')+'"';$('csv').onclick=()=>save('\ufeff'+['Файл;Ссылка;Путь на Диске',...links().map(l=>[l.name,l.url,l.path].map(csvCell).join(';'))].join('\r\n'),'PhotoLink-links.csv','text/csv;charset=utf-8');
-$('exit').onclick=async()=>{if(busy||checking||processing)return;if(!confirm('Выйти из PhotoLink? Несохранённые ссылки и текущая очередь будут очищены.'))return;exited=true;$('exit').disabled=true;try{if(session)await authCall('logout?scope=local',undefined,session.access);}catch{}finally{session=null;account=null;$('token').value='';files.forEach(freeItem);location.reload();}};
+$('exit').onclick=async()=>{if(busy||checking||processing)return;if(!confirm('Выйти из PhotoLink? Несохранённые ссылки и текущая очередь будут очищены.'))return;exited=true;$('exit').disabled=true;const access=session?.access;clearSession();try{if(access)await authCall('logout?scope=local',undefined,access);}catch{}finally{clearSession();$('token').value='';files.forEach(freeItem);location.reload();}};
 // Local batch processing. The original File objects are retained throughout.
 function canGoDisk(){return files.length>0&&!settingsDirty&&files.every(f=>f.processed&&f.verified&&f.fileHash&&f.pixelHash)&&new Set(files.map(f=>f.fileHash)).size===files.length&&new Set(files.map(f=>f.pixelHash)).size===files.length;}
 function switchView(next){if(busy||checking||processing||sourceBusy||destBusy||exited)return;view=next;let p=next==='prep';$('prepView').classList.toggle('hide',!p);$('diskView').classList.toggle('hide',p);$(p?'prepSlot':'diskSlot').append($('queuePanel'));$('uploadControls').classList.toggle('hide',p);$('tabPrep').classList.toggle('active',p);$('tabDisk').classList.toggle('active',!p);$('tabPrep').setAttribute('aria-current',p?'step':'false');$('tabDisk').setAttribute('aria-current',p?'false':'step');$('stepBadge').textContent=p?'ЛОКАЛЬНАЯ ОБРАБОТКА':'ПУБЛИКАЦИЯ И ССЫЛКИ';document.querySelector('.hero h1').textContent=p?'Подготовка фотографий':'Фото в облако. Ссылки в строку.';document.querySelector('.hero p').textContent=p?'Добавьте фото — программа сама подберёт обрезку и проверит отсутствие точных совпадений.':'Загрузите выбранные фотографии и получите ссылки в нужном порядке.';render();}
@@ -236,4 +308,4 @@ $('destClose').onclick=$('destCancel').onclick=()=>{if(!destBusy)$('destDialog')
 $('destApply').onclick=()=>{if(destBusy||!destReady||batch)return;if(destinationPath!==destBrowsePath){destinationPath=destBrowsePath;$('destSeparate').checked=destinationPath==='disk:/';startOp='';}folderPreference('dest',destinationPath);renderDestination();note('authStatus','Папка выбрана. Можно проверить доступ и начать загрузку.','good');$('destDialog').close();};
 $('destRoot').onclick=()=>{if(batch||busy)return;destinationPath='disk:/';$('destSeparate').checked=true;startOp='';renderDestination();note('authStatus','Выбран корень Диска.');};$('destSeparate').onchange=()=>{if(!batch){startOp='';renderDestination();}};
 
-window.addEventListener('beforeunload',e=>{if(busy||processing||sourceBusy||destBusy){e.preventDefault();e.returnValue='';}});switchView('prep');
+window.addEventListener('beforeunload',e=>{if(busy||processing||sourceBusy||destBusy){e.preventDefault();e.returnValue='';}});switchView('prep');resumeSession();
