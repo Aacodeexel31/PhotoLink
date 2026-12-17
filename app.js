@@ -115,7 +115,7 @@ function output(){let mode=$('mode').value,ls=links(),sep=$('separator').value;s
 function render(){let done=files.filter(f=>f.link).length,errs=files.filter(f=>f.error).length,n=files.length,lock=busy||checking||!!batch||exited||processing;
 $('fileCount').textContent=n+' файлов · '+size(files.reduce((a,f)=>a+f.file.size,0));$('total').textContent=String(n).padStart(2,'0');$('done').textContent=String(done).padStart(2,'0');$('errors').textContent=String(errs).padStart(2,'0');
 let list=$('list');list.replaceChildren();files.forEach((f,i)=>{let r=el('div','file'+(f===selected&&view==='prep'?' selected':''));r.append(el('div','idx',String(i+1).padStart(2,'0')));let img=el('img','thumb');img.src=f.preview;img.alt='';img.loading='lazy';img.onclick=()=>{selected=f;render();};img.tabIndex=0;img.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();selected=f;render();}};img.onerror=()=>{img.removeAttribute('src');};r.append(img);let txt=el('div');let nm=el('div','fname',view==='prep'?f.original.name:(f.uploadFile||f.file).name);nm.title=(view==='disk'?(f.uploadFile||f.file):f.file).name;nm.onclick=()=>{selected=f;render();};nm.tabIndex=0;nm.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();selected=f;render();}};let st=el('small',(f.error||f.prepError)?'bad':f.link||f.processed?'good':'',size((view==='disk'?(f.uploadFile||f.file):f.file).size)+' · '+(view==='prep'?(f.prepError||(f.processed?'Проверено · '+f.cropLabel:f.status)):(f.error||(!batch&&!busy&&!f.processed?'Без обрезки':f.status)+(f.verified?' · '+f.cropLabel:''))));txt.append(nm,st);r.append(txt);let ac=el('div','actions');if(!batch){ac.append(action('↑','Выше',()=>move(i,i-1),lock||i===0),action('↓','Ниже',()=>move(i,i+1),lock||i===n-1),action('×','Удалить',()=>remove(i),lock));}else if(f.link){ac.append(el('span','good','✓'));}r.append(ac);list.append(r);});if(!n)list.append(el('div','empty','Очередь пуста. Добавьте фотографии.'));
-for(let id of ['choose','cloudChoose','picker','sort','clear'])$(id).disabled=lock;$('scope').disabled=busy||!!batch||exited||processing;$('token').disabled=busy||checking||exited;$('check').disabled=busy||checking||exited;$('consent').disabled=busy||exited;$('reset').disabled=busy||checking||exited||processing;$('exit').disabled=busy||checking||exited||processing;$('start').disabled=busy||checking||processing||view!=='disk'||!n||done===n||!$('consent').checked||exited;$('start').textContent=n&&done===n?'Все фотографии загружены':batch?'Продолжить / повторить ошибки':'Загрузить и получить ссылки';$('cancel').disabled=!busy||stop||exited;let pct=n?Math.round((done+errs)/n*100):0;$('percent').textContent=pct+'%';$('progress').style.width=pct+'%';$('batchInfo').textContent=batch?'Папка на Диске: '+batch:'';output();renderPrep();renderDestination();renderUploadFormat();}
+for(let id of ['choose','cloudChoose','picker','sort','clear'])$(id).disabled=lock;$('scope').disabled=busy||!!batch||exited||processing;$('token').disabled=busy||checking||exited;$('check').disabled=busy||checking||exited;$('consent').disabled=busy||exited;$('reset').disabled=busy||checking||exited||processing;$('exit').disabled=busy||checking||exited||processing;$('start').disabled=busy||checking||processing||view!=='disk'||!n||done===n||!$('consent').checked||exited;$('start').textContent=n&&done===n?'Все фотографии загружены':batch?'Продолжить / повторить ошибки':'Загрузить и получить ссылки';$('cancel').disabled=!busy||stop||exited;let pct=n?Math.round((done+errs)/n*100):0;$('percent').textContent=pct+'%';$('progress').style.width=pct+'%';$('batchInfo').textContent=batch?'Папка на Диске: '+batch:'';output();renderPrep();renderDestination();renderUploadFormat();suiteStats();}
 $('choose').onclick=()=>$('picker').click();$('picker').onchange=e=>{add(e.target.files);e.target.value='';};let drop=$('drop');['dragenter','dragover'].forEach(x=>drop.addEventListener(x,e=>{e.preventDefault();if(!busy&&!batch&&!processing)drop.classList.add('active');}));['dragleave','drop'].forEach(x=>drop.addEventListener(x,e=>{e.preventDefault();drop.classList.remove('active');}));drop.addEventListener('drop',e=>add(e.dataTransfer.files));document.addEventListener('dragover',e=>e.preventDefault());document.addEventListener('drop',e=>e.preventDefault());
 $('sort').onclick=()=>{if(busy||batch||processing||checking)return;files.sort((a,b)=>natural.compare(a.original.name,b.original.name));render();};$('clear').onclick=()=>{if(busy||processing||checking||batch)return;files.forEach(freeItem);files=[];selected=null;prepMode='pending';settingsDirty=false;rejectedVariants=0;note('prepMsg','');render();};$('reset').onclick=()=>{if(busy||checking||processing)return;if(batch&&!confirm('Начать новую партию? Уже загруженные фото останутся на Диске; текущий список ссылок будет очищен.'))return;batch='';startOp='';$('clear').onclick();$('consent').checked=false;note('fileMsg','');note('outputStatus','');$('progressText').textContent='Готов к загрузке';switchView('prep');};
 $('show').onclick=()=>{let t=$('token');t.type=t.type==='password'?'text':'password';$('show').textContent=t.type==='password'?'Показать':'Скрыть';};$('token').oninput=()=>{if(!batch){destinationPath='disk:/';$('destSeparate').checked=true;startOp='';renderDestination();}note('authStatus','Токен изменён. Проверьте подключение.');};$('scope').onchange=()=>{startOp='';note('authStatus','Проверьте доступ к выбранной папке.');renderDestination();};$('consent').onchange=render;
@@ -137,7 +137,14 @@ $('txt').onclick=()=>save($('output').value,'PhotoLink-links.txt','text/plain;ch
 $('exit').onclick=async()=>{if(busy||checking||processing)return;if(!confirm('Выйти из PhotoLink? Несохранённые ссылки и текущая очередь будут очищены.'))return;exited=true;$('exit').disabled=true;const access=session?.access;clearSession();try{if(access)await authCall('logout?scope=local',undefined,access);}catch{}finally{clearSession();$('token').value='';files.forEach(freeItem);location.reload();}};
 // Local batch processing. The original File objects are retained throughout.
 function canGoDisk(){return files.length>0&&!settingsDirty&&files.every(f=>f.processed&&f.verified&&f.fileHash&&f.pixelHash)&&new Set(files.map(f=>f.fileHash)).size===files.length&&new Set(files.map(f=>f.pixelHash)).size===files.length;}
-function switchView(next){if(busy||checking||processing||sourceBusy||destBusy||exited)return;view=next;let p=next==='prep';$('prepView').classList.toggle('hide',!p);$('diskView').classList.toggle('hide',p);$(p?'prepSlot':'diskSlot').append($('queuePanel'));$('uploadControls').classList.toggle('hide',p);$('tabPrep').classList.toggle('active',p);$('tabDisk').classList.toggle('active',!p);$('tabPrep').setAttribute('aria-current',p?'step':'false');$('tabDisk').setAttribute('aria-current',p?'false':'step');$('stepBadge').textContent=p?'ЛОКАЛЬНАЯ ОБРАБОТКА':'ПУБЛИКАЦИЯ И ССЫЛКИ';document.querySelector('.hero h1').textContent=p?'Подготовка фотографий':'Фото в облако. Ссылки в строку.';document.querySelector('.hero p').textContent=p?'Добавьте фото — программа сама подберёт обрезку и проверит отсутствие точных совпадений.':'Загрузите выбранные фотографии и получите ссылки в нужном порядке.';render();}
+function switchView(next){
+ if(busy||checking||processing||sourceBusy||destBusy||exited||generating)return;
+ view=next;
+ const p=next==='prep';
+ $(p?'prepSlot':'diskSlot').append($('queuePanel'));
+ $('uploadControls').classList.toggle('hide',p);
+ suiteView(next);render();
+}
 function setPreview(imgId,emptyId,url){let img=$(imgId),empty=$(emptyId);img.hidden=!url;empty.hidden=!!url;if(url){if(img.getAttribute('src')!==url)img.src=url;}else img.removeAttribute('src');}
 function renderPrep(){let n=files.length,done=files.filter(f=>f.processed).length,failed=files.filter(f=>f.prepError).length,locked=busy||processing||!!batch||exited;let pct=n?Math.round(done/n*100):0;$('prepProgress').style.width=pct+'%';$('prepPercent').textContent=pct+'%';if(!processing)$('prepProgressText').textContent=!n?'Добавьте фотографии':settingsDirty?'Настройки изменились — обработайте заново':done===n?'Обработка и проверка завершены':done+' из '+n+' обработано'+(failed?' · ошибок: '+failed:'');for(let id of ['prepPreset','prepFormat','prepQuality','prepRename','cropMin','cropMax','cropEdge','cropMode','useHistory'])$(id).disabled=locked;$('prepRun').disabled=locked||!n;$('prepRun').textContent=!processing&&done===n&&n&&!settingsDirty?'Обработать заново':'Автообработка и проверка';$('prepStop').disabled=!processing||prepStop;$('toDisk').disabled=busy||checking||processing||exited;$('toDisk').classList.toggle('primary',canGoDisk());$('prepRun').classList.toggle('primary',!canGoDisk());$('autoNext').disabled=locked;$('openSettings').disabled=locked;$('openReport').disabled=!n||processing;$('diskReport').disabled=!n||processing;updateSettingsSummary();$('verifiedCount').textContent=files.filter(f=>f.verified).length+' / '+n;$('collisionCount').textContent=String(rejectedVariants);$('tabPrep').disabled=busy||checking||processing||exited;$('tabDisk').disabled=busy||checking||processing||exited;$('savePhoto').disabled=locked||!selected||!selected.processed;let f=selected;setPreview('beforePhoto','beforeEmpty',f?f.originalPreview:'');setPreview('afterPhoto','afterEmpty',f&&f.processed?f.preview:'');$('previewName').textContent=f?f.original.name:'Выберите фото в очереди';$('beforeSize').textContent=f?size(f.original.size)+(f.originalDim?' · '+f.originalDim:''):'';$('afterSize').textContent=f&&f.processed?size(f.file.size)+' · '+f.dim+' · '+f.cropLabel:'';$('afterEmpty').textContent=f&&f.prepError?f.prepError:'Ожидает обработки';}
 function restore(f){delete f.uploadFile;if(f.preview!==f.originalPreview)URL.revokeObjectURL(f.preview);f.file=f.original;f.preview=f.originalPreview;f.processed=false;f.verified=false;f.fileHash='';f.pixelHash='';f.cropLabel='';f.dim='';f.prepError='';f.status='Ожидает обработки';}
@@ -308,4 +315,177 @@ $('destClose').onclick=$('destCancel').onclick=()=>{if(!destBusy)$('destDialog')
 $('destApply').onclick=()=>{if(destBusy||!destReady||batch)return;if(destinationPath!==destBrowsePath){destinationPath=destBrowsePath;$('destSeparate').checked=destinationPath==='disk:/';startOp='';}folderPreference('dest',destinationPath);renderDestination();note('authStatus','Папка выбрана. Можно проверить доступ и начать загрузку.','good');$('destDialog').close();};
 $('destRoot').onclick=()=>{if(batch||busy)return;destinationPath='disk:/';$('destSeparate').checked=true;startOp='';renderDestination();note('authStatus','Выбран корень Диска.');};$('destSeparate').onchange=()=>{if(!batch){startOp='';renderDestination();}};
 
-window.addEventListener('beforeunload',e=>{if(busy||processing||sourceBusy||destBusy){e.preventDefault();e.returnValue='';}});switchView('prep');resumeSession();
+window.addEventListener('beforeunload',e=>{if(busy||processing||sourceBusy||destBusy){e.preventDefault();e.returnValue='';}});
+// DataBegins 3.1 web generators. Inputs and generated rows never leave this tab.
+const dbEngine=(()=>{
+ const limit=200000, day=86400000, alphabet='ABCDEFGHIJKLMNOPQRSTUVWXYZ';
+ function number(value){
+   const text=String(value).trim();
+   if(!/^\d+$/.test(text)||Number(text)<1||Number(text)>limit)throw Error('Введите целое число от 1 до 200 000.');
+   return Number(text);
+ }
+ function dateDay(s){
+   if(!/^\d{4}-\d{2}-\d{2}$/.test(s)||s.startsWith('0000'))throw Error('Дата должна быть в формате ГГГГ-ММ-ДД.');
+   const x=Date.parse(s+'T00:00:00Z');
+   if(!Number.isFinite(x)||new Date(x).toISOString().slice(0,10)!==s)throw Error('Такой календарной даты нет.');
+   return x;
+ }
+ function minute(s){
+   if(!/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(s))throw Error('Укажите время в формате ЧЧ:ММ.');
+   return Number(s.slice(0,2))*60+Number(s.slice(3));
+ }
+ function plan(v){
+   if(v.kind!=='dates')return {count:number(v.count)};
+   const m=/^(\d{4}-\d\d-\d\d)T(\d\d):(\d\d):(\d\d)(Z|[+-]\d\d:\d\d)$/.exec(v.start.trim());
+   if(!m)throw Error('Проверьте начало. Пример — 2026-10-31T09:05:20+03:00.');
+   const start=dateDay(m[1]),end=dateDay(v.end);
+   if(end<start)throw Error('Конечная дата раньше начальной.');
+   if((end-start)/day>83332)throw Error('Слишком большой диапазон дат.');
+   const from=minute(v.from),to=minute(v.to),reps=number(v.reps);
+   if(from>to)throw Error('Конец рабочего дня раньше начала.');
+   if(+m[2]>23||+m[3]>59||+m[4]>59)throw Error('Проверьте время в начальной дате.');
+   if(m[5]!=='Z')minute(m[5].slice(1));
+   const slots=[];
+   // Preserve the hourly grid anchored to the starting minute and second.
+   // In the desktop app the day rolls over at 23:00 and resumes at 08:xx.
+   for(let d=start;d<=end;d+=day){
+     for(let h=d===start?Number(m[2]):8;h<=22||(h===23&&d===start&&m[2]==='23');h++){
+       const t=h*60+Number(m[3]);
+       if(t<from||t>to)continue;
+       if((slots.length+1)*reps>limit)throw Error('Больше 200 000 строк. Сократите период или число повторов.');
+       slots.push(new Date(d).toISOString().slice(0,10)+'T'+String(h).padStart(2,'0')+':'+m[3]+':'+m[4]+(/^[+-]00:00$/.test(m[5])?'Z':m[5]));
+     }
+   }
+   if(!slots.length)throw Error('Нет подходящих часов. Проверьте начало и рабочий интервал.');
+   return {slots,reps,count:slots.length*reps};
+ }
+ function randomLetters(){
+   let buf=new Uint8Array(8192),i=buf.length;
+   return ()=>{for(;;){if(i===buf.length){crypto.getRandomValues(buf);i=0;}const n=buf[i++];if(n<234)return alphabet[n%26];}};
+ }
+ async function build(v,progress=()=>{},cancelled=()=>false){
+   const p=plan(v),draw=randomLetters(),seen=new Set(),rows=[];
+   const prefix=v.kind==='lots'?Array.from({length:16},draw).join(''):'';
+   for(let i=0;i<p.count;i++){
+     if(!(i%4096)){progress(i,p.count);await new Promise(r=>setTimeout(r,0));if(cancelled())return null;}
+     if(v.kind==='dates')rows.push(p.slots[Math.floor(i/p.reps)]);
+     else if(v.kind==='lots')rows.push(prefix+'-'+String(i+1).padStart(2,'0'));
+     else{
+       let key;
+       do{key='';while(key.length<5){const c=draw();if(!key.includes(c))key+=c;}}while(seen.has(key));
+       seen.add(key);rows.push(key);
+     }
+   }
+   progress(p.count,p.count);
+   return {text:rows.join('\n'),preview:rows.slice(0,300).join('\n'),count:p.count};
+ }
+ return {build,plan};
+})();
+
+const suiteTabs=['prep','disk','dates','lots','sku'];
+const suiteButtons=['tabPrep','tabDisk','tabDates','tabLots','tabSku'];
+const suiteTitles={home:'Обзор',prep:'Подготовка фотографий',disk:'Яндекс Диск и ссылки',dates:'Генератор дат',lots:'Номера партий',sku:'Генератор артикулов'};
+const suiteHints={home:'Выбери инструмент для работы с фотографиями или данными.',prep:'Добавь фото и проверь их перед загрузкой.',disk:'Выбери папку и формат ссылок для публикации.',dates:'Дата и время в формате ISO 8601 с часовым поясом.',lots:'Общий код из 16 латинских букв и порядковый номер от 01.',sku:'Пять разных латинских букв. В одном списке артикулы не повторяются.'};
+const suiteFilenames={dates:'DataBegins-даты.txt',lots:'DataBegins-партии.txt',sku:'DataBegins-артикулы.txt'};
+let section='home',generating=false,abortGeneration=false;
+const results={dates:null,lots:null,sku:null};
+const pretty=n=>Number(n).toLocaleString('ru-RU');
+function suiteStats(){
+ const count=files.length,unique=files.filter(f=>f.processed&&f.verified).length,published=files.filter(f=>f.link).length;
+ const counts=[count,published,results.dates?.count||0,results.lots?.count||0,results.sku?.count||0];
+ suiteTabs.forEach((key,i)=>{
+   $('count-'+key).textContent=pretty(counts[i]);
+   const btn=$(suiteButtons[i]);btn.disabled=busy||processing||checking||exited||generating;
+   btn.classList.toggle('active',section===key);btn.setAttribute('aria-current',section===key?'page':'false');
+ });
+ for(const key of ['homeBtn','quickSettings','quickReport','quickCheck'])$(key).disabled=busy||processing||checking||exited||generating;
+ $('quickSettings').disabled ||= !!batch;
+ $('quickReport').disabled ||= !count;
+ $('homeBtn').classList.toggle('active',section==='home');
+ $('exit').disabled ||= generating;
+ $('homeTotal').textContent=pretty(count);
+ $('homeSize').textContent=size(files.reduce((a,f)=>a+f.file.size,0));
+ $('homeErrors').textContent=pretty(files.filter(f=>f.error||f.prepError).length);
+ $('homeRing').style.setProperty('--value',count+'%');
+ for(const [k,n] of [['verify',unique],['publish',published]]){
+  const percent=count?Math.round(n/count*100):0;
+  $(k+'Dial').style.setProperty('--angle',percent*1.8+'deg');
+  $(k+'Pct').textContent=percent+'%';$(k+'Numbers').textContent=n+' из '+count;
+ }
+}
+function suiteView(next){
+ section=next;
+ const gen=['dates','lots','sku'].includes(next);
+ for(const key of ['prep','disk','home'])$(key+'View').classList.toggle('hide',key!==next);
+ $('dataView').classList.toggle('hide',!gen);
+ document.querySelector('.hero h1').textContent=suiteTitles[next];
+ document.querySelector('.hero p').textContent=suiteHints[next];
+ $('stepBadge').textContent=gen?'DataBegins':next==='home'?'PhotoLink 4.0':next==='prep'?'Обработка':'Публикация';
+ if(gen){
+  for(const key of ['dates','lots','sku'])$(key+'Params').classList.toggle('hide',next!==key);
+  showData();
+ }
+ suiteStats();
+}
+function navigateTool(next){
+ if(busy||checking||processing||exited||sourceBusy||destBusy||generating)return;
+ if(next==='prep'||next==='disk')switchView(next);else suiteView(next);
+}
+function inputValues(){
+ return {kind:section,start:$('dbStart').value,end:$('dbEnd').value,from:$('dbFrom').value,to:$('dbTo').value,reps:$('dbReps').value,count:$(section==='lots'?'dbLots':'dbSku').value};
+}
+function showData(){
+ const r=results[section];
+ $('dbOutput').value=r?.preview||'';
+ $('dbCount').textContent=r?'Строк · '+pretty(r.count):'Нет данных';
+ $('dbCopy').disabled=$('dbSave').disabled=!r||generating;
+ $('dbMore').textContent=r&&r.count>300?'Показаны первые 300 строк. Копирование и TXT включают весь список.':'';
+ note('dbMsg','');
+}
+function setGenerating(active){
+ generating=active;
+ for(const id of ['dbStart','dbEnd','dbFrom','dbTo','dbReps','dbLots','dbSku','dbReset','dbRun'])$(id).disabled=active;
+ $('dbStop').classList.toggle('hide',!active);
+ $('dbRun').textContent=active?'Создаём список…':'Сгенерировать';
+ $('dbCopy').disabled=$('dbSave').disabled=active||!results[section];
+ $('exit').disabled=active||exited;suiteStats();
+}
+$('homeBtn').onclick=()=>navigateTool('home');
+$('quickCheck').onclick=()=>$('connCheck').click();
+$('quickReport').onclick=()=>$('openReport').click();
+$('quickSettings').onclick=()=>$('openSettings').click();
+$('homePhotos').onclick=()=>navigateTool('prep');
+$('homeLinks').onclick=()=>navigateTool('disk');
+suiteTabs.forEach((key,i)=>$(suiteButtons[i]).onclick=()=>navigateTool(key));
+$('dbForm').onsubmit=async e=>{
+ e.preventDefault();if(generating||!account)return;
+ const key=section;abortGeneration=false;setGenerating(true);
+ try{
+  const result=await dbEngine.build(inputValues(),(n,total)=>note('dbMsg',pretty(n)+' из '+pretty(total)),()=>abortGeneration);
+  if(!result){note('dbMsg','Остановлено.');return;}
+  results[key]=result;showData();note('dbMsg','Список готов','good');
+ }catch(e){note('dbMsg',e.message||'Не удалось сформировать список.','bad');}
+ finally{setGenerating(false);}
+};
+$('dbStop').onclick=()=>{abortGeneration=true;};
+$('dbReset').onclick=()=>{
+ if(generating)return;
+ for(const input of $(section+'Params').querySelectorAll('input'))input.value=input.defaultValue;
+ results[section]=null;showData();suiteStats();
+};
+$('dbCopy').onclick=async()=>{
+ const key=section,r=results[key];if(!r)return;
+ try{
+  try{await navigator.clipboard.writeText(r.text);}
+  catch{
+   const t=document.createElement('textarea');t.value=r.text;t.style.position='fixed';t.style.opacity='0';document.body.append(t);
+   try{t.select();if(!document.execCommand('copy'))throw Error('copy');}finally{t.remove();}
+  }
+  if(key===section)note('dbMsg','Скопировано строк · '+pretty(r.count),'good');
+ }catch{if(key===section)note('dbMsg','Браузер запретил копирование. Сохрани TXT.','bad');}
+};
+$('dbSave').onclick=()=>{const r=results[section];if(r)save(r.text,suiteFilenames[section],'text/plain;charset=utf-8');};
+window.addEventListener('beforeunload',e=>{if(generating){e.preventDefault();e.returnValue='';}});
+
+switchView('prep');suiteView('home');resumeSession();
+
