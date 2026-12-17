@@ -49,7 +49,7 @@ async function accessToken(force=false){
 async function cloudReq(route,params={},body,auth=true){let jwt=await accessToken(),q=new URLSearchParams({...params,route}),headers={apikey:publicKey,Authorization:'Bearer '+jwt};if(auth)headers['X-Disk-Token']=validateToken();if(body)headers['Content-Type']='application/octet-stream';try{return await fetch(base+'/functions/v1/photolink?'+q,{method:'POST',headers,body,cache:'no-store',credentials:'omit',signal:AbortSignal.timeout(['upload','upload-target','download'].includes(route)?155000:35000)});}catch{throw Error('Нет связи с облачным сервером PhotoLink. Проверьте интернет, настройки Supabase и разрешённый адрес сайта.');}}
 async function responseJSON(r){let j;try{j=await r.json();}catch{throw Error('Облачный сервер вернул неожиданный ответ (HTTP '+r.status+').');}if(!r.ok||j.error)throw Error(j.error||((r.status===401)?'Сессия истекла. Войдите заново.':j.message||'Ошибка сервера (HTTP '+r.status+').'));return j;}
 function showConnection(ok,extra=''){let msg=ok?'● Облачный сервер подключён':'● Нет связи с облачным сервером';note('connBadge',msg+(extra?' · '+extra:''),ok?'good':'bad');note('localStatus',msg,ok?'good':'bad');}
-async function checkLocal(){try{let j=await responseJSON(await cloudReq('health',{},undefined,false));if(j.service!=='PhotoLink'||j.user.id!==account?.id)throw Error('Не удалось подтвердить сессию.');showConnection(true,j.version==='3.4'?'v3.4':'обновите серверную функцию до v3.4');return true;}catch(e){showConnection(false,e.message);return false;}}
+async function checkLocal(){try{let j=await responseJSON(await cloudReq('health',{},undefined,false));if(j.service!=='PhotoLink'||j.user.id!==account?.id)throw Error('Не удалось подтвердить сессию.');showConnection(true,['3.4','4.1'].includes(j.version)?'v'+j.version:'обновите серверную функцию');return true;}catch(e){showConnection(false,e.message);return false;}}
 $('connCheck').onclick=async()=>{let b=$('connCheck');b.disabled=true;try{await checkLocal();}finally{b.disabled=false;}};
 // Optional per-account local history. IndexedDB transactions avoid collisions across tabs.
 function openHistory(){if(!historyDB)historyDB=new Promise((resolve,reject)=>{let r=indexedDB.open('photolink-cloud-v3',1);r.onupgradeneeded=()=>r.result.createObjectStore('fingerprints');r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(Error('Не удалось открыть локальную историю браузера.'));});return historyDB;}
@@ -110,11 +110,31 @@ function move(i,j){if(busy||checking||batch||processing||j<0||j>=files.length)re
 function freeItem(f){if(f.preview!==f.originalPreview)URL.revokeObjectURL(f.preview);URL.revokeObjectURL(f.originalPreview);}
 function remove(i){if(busy||batch||processing||checking)return;let f=files[i];freeItem(f);files.splice(i,1);if(selected===f)selected=files[Math.min(i,files.length-1)]||null;if(!files.length){prepMode='pending';settingsDirty=false;}render();}
 function action(text,title,fn,disabled){let b=el('button','',text);b.title=title;b.setAttribute('aria-label',title);b.disabled=disabled;b.onclick=fn;return b;}
-function links(){let mode=$('mode').value;return files.map(f=>({name:(f.uploadFile||f.file).name,url:mode==='direct'?f.direct:mode==='image'?f.imageLink:f.link,path:f.path})).filter(x=>x.url);}
-function output(){let mode=$('mode').value,ls=links(),sep=$('separator').value;sep=sep==='newline'?'\n':sep==='custom'?$('custom').value:sep;$('custom').classList.toggle('hide',$('separator').value!=='custom');$('directBox').classList.toggle('hide',mode!=='direct');$('linkNotice').classList.toggle('hide',mode==='direct');$('linkNotice').textContent=mode==='image'?'Ссылки с расширением открывают сам файл через PhotoLink. Действуют, пока фото опубликовано на Диске и доступна серверная функция.':'Публичная ссылка открывает страницу фото на Диске, а не обязательно сам файл.';$('output').value=ls.map(x=>x.url).join(sep);$('outNote').textContent=ls.length?(ls.length===files.length?'Готово: ':'Внимание: неполный результат — ')+ls.length+' из '+files.length+' ссылок.':mode==='direct'?'Нажмите «Получить / обновить прямые ссылки» после публикации.':'Ссылки появятся после загрузки. Лишних разделителей в конце не будет.';$('outNote').className='hint'+(ls.length&&ls.length<files.length?' warntext':'');if(mode==='image'&&files.some(f=>f.link&&!f.imageLink)){$('outNote').textContent='Часть ссылок с расширением недоступна. Обновите функцию Supabase до v3.4; обычные публичные ссылки сохранены.';$('outNote').className='hint warntext';}for(let id of ['copy','txt','csv'])$(id).disabled=!ls.length||busy||exited;$('direct').disabled=busy||!files.some(f=>f.link)||exited;let rl=$('resultlist');rl.replaceChildren();$('resultCount').textContent=ls.length+' ссылок';for(let l of ls){let d=el('div','result');d.append(el('b','',l.name));let a=el('a','',l.url);a.href=l.url;a.target='_blank';a.rel='noopener noreferrer';d.append(a);rl.append(d);}if(!ls.length)rl.append(el('div','empty','Нет готовых ссылок'));}
+function links(){let mode=$('mode').value;return files.map(f=>({name:(f.uploadFile||f.file).name,url:mode==='direct'?f.direct:mode==='image'?f.imageLink:f.link,path:f.path,item:f})).filter(x=>x.url);}
+function output(){
+ const mode=$('mode').value,ls=links(),stat=linkCheckSummary(),image=mode==='image',ready=image?stat.complete:ls.length>0;
+ let sep=$('separator').value;sep=sep==='newline'?'\n':sep==='custom'?$('custom').value:sep;
+ $('custom').classList.toggle('hide',$('separator').value!=='custom');
+ $('directBox').classList.toggle('hide',mode!=='direct');$('linkChecks').classList.toggle('hide',!image);
+ $('linkNotice').classList.toggle('hide',mode==='direct');
+ $('linkNotice').textContent=image?'Ссылки открывают сам файл. Доступ зависит от публикации на Яндекс Диске и доступности серверной функции.':'Публичная ссылка открывает страницу фото на Диске, а не обязательно сам файл.';
+ $('linkCheckCount').textContent=stat.ok+' из '+stat.n+' доступно'+(stat.failed?' · ошибок '+stat.failed:'')+(stat.slow?' · медленных '+stat.slow:'');
+ $('linkCheckHint').textContent=stat.slow?'Ответ дольше 8 секунд отмечен как медленный. Это ориентир PhotoLink, а не официальный лимит Авито.':stat.failed?'Повторите проверку: фото, уже загруженные на Диск, повторно загружать не нужно.':'Строка для Авито появится, когда все фото скачаны и их содержимое проверено.';
+ $('recheckLinks').disabled=busy||checking||processing||exited||!stat.published;
+ $('output').value=ready?ls.map(x=>x.url).join(sep):'';
+ $('outNote').textContent=image?stat.complete?'Готово: '+stat.n+' из '+stat.n+' ссылок.':stat.published?'Ожидает полной проверки · '+stat.ok+' из '+stat.n:'Ссылки появятся после загрузки и проверки.':ls.length?(ls.length===files.length?'Готово: ':'Внимание: неполный результат — ')+ls.length+' из '+files.length+' ссылок.':mode==='direct'?'Нажмите «Получить / обновить прямые ссылки» после публикации.':'Ссылки появятся после загрузки.';
+ $('outNote').className='hint'+(image?stat.published&&!stat.complete||stat.slow?' warntext':'':ls.length&&ls.length<files.length?' warntext':'');
+ if(image&&files.some(f=>f.link&&!f.imageLink)){$('outNote').textContent='Часть прямых ссылок не получена. Проверьте функцию Supabase; обычные публичные ссылки сохранены.';$('outNote').className='hint warntext';}
+ for(let id of ['copy','txt','csv'])$(id).disabled=!ready||busy||exited;
+ $('direct').disabled=busy||!stat.published||exited;
+ let rl=$('resultlist');rl.replaceChildren();$('resultCount').textContent=ls.length+' ссылок';
+ const rows=image?files.filter(f=>f.link).map(f=>({name:(f.uploadFile||f.file).name,url:f.imageLink,item:f})):ls;
+ for(let l of rows){let d=el('div','result');d.append(el('b','',l.name));if(l.url){let a=el('a','',l.url);a.href=l.url;a.target='_blank';a.rel='noopener noreferrer';d.append(a);}if(image)d.append(el('small','linkHealth '+linkCheckClass(l.item.linkCheck),l.url?linkCheckLabel(l.item.linkCheck):'Прямая ссылка отсутствует. Проверьте функцию Supabase.'));rl.append(d);}
+ if(!rows.length)rl.append(el('div','empty','Нет готовых ссылок'));
+}
 function render(){let done=files.filter(f=>f.link).length,errs=files.filter(f=>f.error).length,n=files.length,lock=busy||checking||!!batch||exited||processing;
 $('fileCount').textContent=n+' файлов · '+size(files.reduce((a,f)=>a+f.file.size,0));$('total').textContent=String(n).padStart(2,'0');$('done').textContent=String(done).padStart(2,'0');$('errors').textContent=String(errs).padStart(2,'0');
-let list=$('list');list.replaceChildren();files.forEach((f,i)=>{let r=el('div','file'+(f===selected&&view==='prep'?' selected':''));r.append(el('div','idx',String(i+1).padStart(2,'0')));let img=el('img','thumb');img.src=f.preview;img.alt='';img.loading='lazy';img.onclick=()=>{selected=f;render();};img.tabIndex=0;img.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();selected=f;render();}};img.onerror=()=>{img.removeAttribute('src');};r.append(img);let txt=el('div');let nm=el('div','fname',view==='prep'?f.original.name:(f.uploadFile||f.file).name);nm.title=(view==='disk'?(f.uploadFile||f.file):f.file).name;nm.onclick=()=>{selected=f;render();};nm.tabIndex=0;nm.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();selected=f;render();}};let st=el('small',(f.error||f.prepError)?'bad':f.link||f.processed?'good':'',size((view==='disk'?(f.uploadFile||f.file):f.file).size)+' · '+(view==='prep'?(f.prepError||(f.processed?'Проверено · '+f.cropLabel:f.status)):(f.error||(!batch&&!busy&&!f.processed?'Без обрезки':f.status)+(f.verified?' · '+f.cropLabel:''))));txt.append(nm,st);r.append(txt);let ac=el('div','actions');if(!batch){ac.append(action('↑','Выше',()=>move(i,i-1),lock||i===0),action('↓','Ниже',()=>move(i,i+1),lock||i===n-1),action('×','Удалить',()=>remove(i),lock));}else if(f.link){ac.append(el('span','good','✓'));}r.append(ac);list.append(r);});if(!n)list.append(el('div','empty','Очередь пуста. Добавьте фотографии.'));
+let list=$('list');list.replaceChildren();files.forEach((f,i)=>{let r=el('div','file'+(f===selected&&view==='prep'?' selected':''));r.append(el('div','idx',String(i+1).padStart(2,'0')));let img=el('img','thumb');img.src=f.preview;img.alt='';img.loading='lazy';img.onclick=()=>{selected=f;render();};img.tabIndex=0;img.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();selected=f;render();}};img.onerror=()=>{img.removeAttribute('src');};r.append(img);let txt=el('div');let nm=el('div','fname',view==='prep'?f.original.name:(f.uploadFile||f.file).name);nm.title=(view==='disk'?(f.uploadFile||f.file):f.file).name;nm.onclick=()=>{selected=f;render();};nm.tabIndex=0;nm.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();selected=f;render();}};let st=el('small',(f.error||f.prepError)?'bad':f.link||f.processed?'good':'',size((view==='disk'?(f.uploadFile||f.file):f.file).size)+' · '+(view==='prep'?(f.prepError||(f.processed?'Проверено · '+f.cropLabel:f.status)):(f.error||(!batch&&!busy&&!f.processed?'Без обрезки':f.status)+(f.verified?' · '+f.cropLabel:''))));txt.append(nm,st);if(view==='disk'&&f.uploadInfo)txt.append(el('small','hint',f.uploadInfo.w+' × '+f.uploadInfo.h+' px · '+size(f.uploadInfo.before)+' → '+size(f.uploadFile.size)));r.append(txt);let ac=el('div','actions');if(!batch){ac.append(action('↑','Выше',()=>move(i,i-1),lock||i===0),action('↓','Ниже',()=>move(i,i+1),lock||i===n-1),action('×','Удалить',()=>remove(i),lock));}else if(f.link){ac.append(el('span','good','✓'));}r.append(ac);list.append(r);});if(!n)list.append(el('div','empty','Очередь пуста. Добавьте фотографии.'));
 for(let id of ['choose','cloudChoose','picker','sort','clear'])$(id).disabled=lock;$('scope').disabled=busy||!!batch||exited||processing;$('token').disabled=busy||checking||exited;$('check').disabled=busy||checking||exited;$('consent').disabled=busy||exited;$('reset').disabled=busy||checking||exited||processing;$('exit').disabled=busy||checking||exited||processing;$('start').disabled=busy||checking||processing||view!=='disk'||!n||done===n||!$('consent').checked||exited;$('start').textContent=n&&done===n?'Все фотографии загружены':batch?'Продолжить / повторить ошибки':'Загрузить и получить ссылки';$('cancel').disabled=!busy||stop||exited;let pct=n?Math.round((done+errs)/n*100):0;$('percent').textContent=pct+'%';$('progress').style.width=pct+'%';$('batchInfo').textContent=batch?'Папка на Диске: '+batch:'';output();renderPrep();renderDestination();renderUploadFormat();suiteStats();}
 $('choose').onclick=()=>$('picker').click();$('picker').onchange=e=>{add(e.target.files);e.target.value='';};let drop=$('drop');['dragenter','dragover'].forEach(x=>drop.addEventListener(x,e=>{e.preventDefault();if(!busy&&!batch&&!processing)drop.classList.add('active');}));['dragleave','drop'].forEach(x=>drop.addEventListener(x,e=>{e.preventDefault();drop.classList.remove('active');}));drop.addEventListener('drop',e=>add(e.dataTransfer.files));document.addEventListener('dragover',e=>e.preventDefault());document.addEventListener('drop',e=>e.preventDefault());
 $('sort').onclick=()=>{if(busy||batch||processing||checking)return;files.sort((a,b)=>natural.compare(a.original.name,b.original.name));render();};$('clear').onclick=()=>{if(busy||processing||checking||batch)return;files.forEach(freeItem);files=[];selected=null;prepMode='pending';settingsDirty=false;rejectedVariants=0;note('prepMsg','');render();};$('reset').onclick=()=>{if(busy||checking||processing)return;if(batch&&!confirm('Начать новую партию? Уже загруженные фото останутся на Диске; текущий список ссылок будет очищен.'))return;batch='';startOp='';$('clear').onclick();$('consent').checked=false;note('fileMsg','');note('outputStatus','');$('progressText').textContent='Готов к загрузке';switchView('prep');};
@@ -126,14 +146,14 @@ $('sourceGetToken').onclick=()=>{if(!sourceBusy)openOAuth($('sourceClientId').va
 $('prepSaveToken').onclick=async()=>{if(busy||processing||checking||batch)return;let old=$('token').value; $('token').value=$('prepToken').value;try{let t=validateToken();$('token').value=t;}catch(e){$('token').value=old;note('prepOAuthStatus',e.message,'bad');return;} $('token').oninput();$('prepToken').value='';checking=true;render();note('prepOAuthStatus','Проверяем доступ…');try{await destinationRequest('check-target',destinationParams());note('prepOAuthStatus','Диск подключён. Токен сохранён на текущую сессию.','good');}catch(e){note('prepOAuthStatus',e.message,'bad');}finally{checking=false;render();}};
 
 $('check').onclick=async()=>{if(!token()){note('authStatus','Введите OAuth-токен.','bad');return;}checking=true;render();note('authStatus','Проверяем доступ…');try{await destinationRequest('check-target',destinationParams());note('authStatus','Подключено. Доступ к выбранной папке есть.','good');}catch(e){note('authStatus',e.message,'bad');await checkLocal();}finally{checking=false;render();}};
-async function upload(f,i){let file=f.uploadFile||f.file;let v=await destinationRequest('upload-target',{...destinationParams(),batch,op:startOp,index:i+1,name:file.name},file);if(!v.link||!v.path)throw Error('Ссылка не получена. Повторите файл.');f.link=v.link;f.path=v.path;f.imageLink=typeof v.imagePath==='string'&&/^\/functions\/v1\/photolink\/image\/[A-Za-z0-9_-]+\/[a-f0-9]{64}\/photo\.(jpeg|jpg|png|webp)$/.test(v.imagePath)?base+v.imagePath:'';f.status='Готово';render();}
-$('start').onclick=async()=>{if(busy||checking||processing||!files.length||view!=='disk'||!$('consent').checked)return;if(!token()){note('authStatus','Сначала введите OAuth-токен.','bad');$('token').focus();return;}busy=true;stop=false;note('fileMsg','');note('outputStatus','');render();try{if(!batch){await prepareUploads();if(stop){$('progressText').textContent='Подготовка остановлена';return;}$('progressText').textContent='Подготавливаем папку назначения…';if(!startOp){let d=new Date(),stamp=d.toISOString().replace(/[-:]/g,'').slice(0,15).replace('T','-');startOp=stamp+'-'+Array.from(crypto.getRandomValues(new Uint8Array(6)),x=>x.toString(16).padStart(2,'0')).join('');}let result=await destinationRequest('start-target',{...destinationParams(),op:startOp});if(typeof result.batch!=='string'||!result.batch)throw Error('Сервер не подтвердил папку назначения.');batch=result.batch;if($('scope').value==='disk')folderPreference('dest',destinationPath);render();}for(let i=0;i<files.length;i++){if(stop)break;let f=files[i];if(f.link)continue;f.error='';f.status='Передача фото';$('progressText').textContent='Файл '+(i+1)+' из '+files.length;render();try{await upload(f,i);}catch(e){f.error=e.message||'Ошибка связи';f.status='Ошибка';render();if(/Токен недействителен|Доступ запрещён|Нет связи с облачным сервером|Сессия истекла|Доступ к PhotoLink не выдан/.test(f.error))break;}}let d=files.filter(f=>f.link).length;$('progressText').textContent=stop?'Остановлено после текущего файла':d===files.length?'Все фотографии готовы':'Готово '+d+' из '+files.length+' — можно повторить';note('fileMsg',d===files.length?'Партия успешно завершена.':stop?'Нажмите «Продолжить», чтобы обработать оставшиеся фото.':'Проверьте ошибки. Успешные фото повторно не загружаются.',d===files.length?'good':'');}catch(e){note('fileMsg',e.message,'bad');$('progressText').textContent='Не удалось начать загрузку';}finally{busy=false;stop=false;render();}};
+async function upload(f,i){let file=f.uploadFile||f.file;let v=await destinationRequest('upload-target',{...destinationParams(),batch,op:startOp,index:i+1,name:file.name},file);if(!v.link||!v.path)throw Error('Ссылка не получена. Повторите файл.');f.link=v.link;f.path=v.path;f.imageLink=typeof v.imagePath==='string'&&/^\/functions\/v1\/photolink\/image\/[A-Za-z0-9_-]+\/[a-f0-9]{64}\/photo\.(jpeg|jpg|png|webp)$/.test(v.imagePath)?base+v.imagePath:'';f.status='Готово';delete f.linkCheck;render();}
+$('start').onclick=async()=>{if(busy||checking||processing||!files.length||view!=='disk'||!$('consent').checked)return;if(!token()){note('authStatus','Сначала введите OAuth-токен.','bad');$('token').focus();return;}busy=true;stop=false;note('fileMsg','');note('outputStatus','');render();try{if(!batch){await prepareUploads();if(stop){$('progressText').textContent='Подготовка остановлена';return;}$('progressText').textContent='Подготавливаем папку назначения…';if(!startOp){let d=new Date(),stamp=d.toISOString().replace(/[-:]/g,'').slice(0,15).replace('T','-');startOp=stamp+'-'+Array.from(crypto.getRandomValues(new Uint8Array(6)),x=>x.toString(16).padStart(2,'0')).join('');}let result=await destinationRequest('start-target',{...destinationParams(),op:startOp});if(typeof result.batch!=='string'||!result.batch)throw Error('Сервер не подтвердил папку назначения.');batch=result.batch;if($('scope').value==='disk')folderPreference('dest',destinationPath);render();}for(let i=0;i<files.length;i++){if(stop)break;let f=files[i];if(f.link)continue;f.error='';f.status='Передача фото';$('progressText').textContent='Файл '+(i+1)+' из '+files.length;render();try{await upload(f,i);}catch(e){f.error=e.message||'Ошибка связи';f.status='Ошибка';render();if(/Токен недействителен|Доступ запрещён|Нет связи с облачным сервером|Сессия истекла|Доступ к PhotoLink не выдан/.test(f.error))break;}}if(!stop&&files.some(f=>f.link))await verifyPublishedPhotos();let d=files.filter(f=>f.link).length;$('progressText').textContent=stop?'Остановлено после текущего файла':d===files.length?(linkCheckSummary().complete?'Все фотографии и ссылки проверены':'Фото загружены — проверьте ссылки'):'Готово '+d+' из '+files.length+' — можно повторить';note('fileMsg',d===files.length?(linkCheckSummary().complete?'Партия успешно завершена.':'Фото загружены. Повторите проверку ссылок.'):stop?'Нажмите «Продолжить», чтобы обработать оставшиеся фото.':'Проверьте ошибки. Успешные фото повторно не загружаются.',d===files.length&&linkCheckSummary().complete?'good':'');}catch(e){note('fileMsg',e.message,'bad');$('progressText').textContent='Не удалось начать загрузку';}finally{busy=false;stop=false;render();}};
 $('cancel').onclick=()=>{stop=true;$('cancel').disabled=true;$('progressText').textContent='Остановка после текущего файла…';};
 $('direct').onclick=async()=>{busy=true;stop=false;render();note('outputStatus','Получаем временные прямые ссылки…');let fail=0;try{for(let f of files){f.direct='';}for(let f of files){if(stop)break;if(!f.link)continue;try{f.direct=(await jreq('direct',{public:f.link},undefined,false)).link;}catch(e){fail++;note('outputStatus','Ошибка прямой ссылки: '+e.message,'bad');}output();}let n=files.filter(f=>f.direct).length;note('outputStatus','Получено прямых ссылок: '+n+(fail?'. Ошибок: '+fail:''),fail?'bad':'good');}finally{busy=false;stop=false;render();}};
 for(let id of ['separator','custom','mode'])$(id).addEventListener('input',()=>{note('outputStatus','');output();});
-$('copy').onclick=async()=>{let text=$('output').value;try{await navigator.clipboard.writeText(text);}catch{let a=$('output');a.focus();a.select();if(!document.execCommand('copy')){note('outputStatus','Нажмите Ctrl+C, чтобы скопировать выделенный текст.','bad');return;}}note('outputStatus','Строка скопирована.','good');};
+$('copy').onclick=async()=>{if($('copy').disabled)return;let text=$('output').value;try{await navigator.clipboard.writeText(text);}catch{let a=$('output');a.focus();a.select();if(!document.execCommand('copy')){note('outputStatus','Нажмите Ctrl+C, чтобы скопировать выделенный текст.','bad');return;}}note('outputStatus','Строка скопирована.','good');};
 function save(text,name,type){let url=URL.createObjectURL(new Blob([text],{type})),a=el('a');a.href=url;a.download=name;document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),2000);}
-$('txt').onclick=()=>save($('output').value,'PhotoLink-links.txt','text/plain;charset=utf-8');const csvCell=s=>'"'+String(s).replace(/^[=+\-@\t\r]/,"'$&").replace(/"/g,'""')+'"';$('csv').onclick=()=>save('\ufeff'+['Файл;Ссылка;Путь на Диске',...links().map(l=>[l.name,l.url,l.path].map(csvCell).join(';'))].join('\r\n'),'PhotoLink-links.csv','text/csv;charset=utf-8');
+$('txt').onclick=()=>!$('txt').disabled&&save($('output').value,'PhotoLink-links.txt','text/plain;charset=utf-8');const csvCell=s=>'"'+String(s).replace(/^[=+\-@\t\r]/,"'$&").replace(/"/g,'""')+'"';$('csv').onclick=()=>!$('csv').disabled&&save('\ufeff'+['Файл;Ссылка;Путь на Диске',...links().map(l=>[l.name,l.url,l.path].map(csvCell).join(';'))].join('\r\n'),'PhotoLink-links.csv','text/csv;charset=utf-8');
 $('exit').onclick=async()=>{if(busy||checking||processing)return;if(!confirm('Выйти из PhotoLink? Несохранённые ссылки и текущая очередь будут очищены.'))return;exited=true;$('exit').disabled=true;const access=session?.access;clearSession();try{if(access)await authCall('logout?scope=local',undefined,access);}catch{}finally{clearSession();$('token').value='';files.forEach(freeItem);location.reload();}};
 // Local batch processing. The original File objects are retained throughout.
 function canGoDisk(){return files.length>0&&!settingsDirty&&files.every(f=>f.processed&&f.verified&&f.fileHash&&f.pixelHash)&&new Set(files.map(f=>f.fileHash)).size===files.length&&new Set(files.map(f=>f.pixelHash)).size===files.length;}
@@ -147,7 +167,7 @@ function switchView(next){
 }
 function setPreview(imgId,emptyId,url){let img=$(imgId),empty=$(emptyId);img.hidden=!url;empty.hidden=!!url;if(url){if(img.getAttribute('src')!==url)img.src=url;}else img.removeAttribute('src');}
 function renderPrep(){let n=files.length,done=files.filter(f=>f.processed).length,failed=files.filter(f=>f.prepError).length,locked=busy||processing||!!batch||exited;let pct=n?Math.round(done/n*100):0;$('prepProgress').style.width=pct+'%';$('prepPercent').textContent=pct+'%';if(!processing)$('prepProgressText').textContent=!n?'Добавьте фотографии':settingsDirty?'Настройки изменились — обработайте заново':done===n?'Обработка и проверка завершены':done+' из '+n+' обработано'+(failed?' · ошибок: '+failed:'');for(let id of ['prepPreset','prepFormat','prepQuality','prepRename','cropMin','cropMax','cropEdge','cropMode','useHistory'])$(id).disabled=locked;$('prepRun').disabled=locked||!n;$('prepRun').textContent=!processing&&done===n&&n&&!settingsDirty?'Обработать заново':'Автообработка и проверка';$('prepStop').disabled=!processing||prepStop;$('toDisk').disabled=busy||checking||processing||exited;$('toDisk').classList.toggle('primary',canGoDisk());$('prepRun').classList.toggle('primary',!canGoDisk());$('autoNext').disabled=locked;$('openSettings').disabled=locked;$('openReport').disabled=!n||processing;$('diskReport').disabled=!n||processing;updateSettingsSummary();$('verifiedCount').textContent=files.filter(f=>f.verified).length+' / '+n;$('collisionCount').textContent=String(rejectedVariants);$('tabPrep').disabled=busy||checking||processing||exited;$('tabDisk').disabled=busy||checking||processing||exited;$('savePhoto').disabled=locked||!selected||!selected.processed;let f=selected;setPreview('beforePhoto','beforeEmpty',f?f.originalPreview:'');setPreview('afterPhoto','afterEmpty',f&&f.processed?f.preview:'');$('previewName').textContent=f?f.original.name:'Выберите фото в очереди';$('beforeSize').textContent=f?size(f.original.size)+(f.originalDim?' · '+f.originalDim:''):'';$('afterSize').textContent=f&&f.processed?size(f.file.size)+' · '+f.dim+' · '+f.cropLabel:'';$('afterEmpty').textContent=f&&f.prepError?f.prepError:'Ожидает обработки';}
-function restore(f){delete f.uploadFile;if(f.preview!==f.originalPreview)URL.revokeObjectURL(f.preview);f.file=f.original;f.preview=f.originalPreview;f.processed=false;f.verified=false;f.fileHash='';f.pixelHash='';f.cropLabel='';f.dim='';f.prepError='';f.status='Ожидает обработки';}
+function restore(f){delete f.uploadFile;delete f.uploadHash;delete f.uploadInfo;delete f.linkCheck;if(f.preview!==f.originalPreview)URL.revokeObjectURL(f.preview);f.file=f.original;f.preview=f.originalPreview;f.processed=false;f.verified=false;f.fileHash='';f.pixelHash='';f.cropLabel='';f.dim='';f.prepError='';f.status='Ожидает обработки';}
 function dirty(){$('diskFormat').value=$('prepFormat').value;settingsDirty=files.some(f=>f.processed)||settingsDirty;prepMode='pending';note('prepMsg',settingsDirty?'Новые настройки применятся после повторной обработки.':'');render();}
 for(let id of ['prepPreset','prepFormat','prepQuality','prepRename','cropMin','cropMax','cropEdge','cropMode','useHistory'])$(id).onchange=()=>{if(id==='prepPreset')$('presetHint').textContent=$('prepPreset').value==='gentle'?'Без цветокоррекции. Метаданные не переносятся; PNG — без потерь.':'Очень лёгкое изменение яркости (до ±0,5%) и контраста (до ±0,3%) для каждого фото. Проверьте точность цвета товара по предпросмотру.';updateSettingsSummary();dirty();};
 function updateSettingsSummary(){let auto=$('cropMode').value==='adaptive';$('manualCrop').classList.toggle('hide',auto);$('cropModeHint').classList.toggle('hide',!auto);$('autoTitle').textContent=auto?'Умный подбор обрезки':'Обрезка по вашим настройкам';let fmt=$('prepFormat').value==='source'?'исходный формат':$('prepFormat').selectedOptions[0].textContent;$('settingsSummary').textContent=(auto?'Автоматически':$('cropMin').value+'–'+$('cropMax').value+' px')+' · качество '+Math.round(Number($('prepQuality').value)*100)+'% · '+fmt;$('autoHint').textContent=(auto?'Начинаем с 1 px; увеличиваем обрезку только при совпадении.':'Подбираем разные края в заданных пределах.')+($('prepPreset').value==='gentle'?' Без цветокоррекции.':' С мягкой коррекцией яркости и контраста.')+' Исходники остаются без изменений.';$('scopeHint').textContent='SHA-256 файла и декодированных пикселей: '+($('useHistory').checked?'текущая партия и история этого браузера.':'только текущая партия.')+' Это точное сравнение, не визуальное сходство.';}
@@ -163,12 +183,16 @@ async function verifyStatic(file,ext){if(ext==='jpg'||ext==='jpeg')return;let b=
 const formatMime=ext=>({jpg:'image/jpeg',jpeg:'image/jpeg',png:'image/png',webp:'image/webp'})[ext];
 const fileExt=file=>file.name.split('.').pop().toLowerCase();
 function renderUploadFormat(){
-  const n=files.length,verified=files.filter(f=>f.verified&&f.processed).length,fmt=$('diskFormat').value;
-  $('diskFormat').disabled=busy||checking||processing||!!batch||exited;
-  $('diskFormatHint').textContent='Качество перекодирования JPEG / WebP: '+Math.round(Number($('prepQuality').value)*100)+'%. Обрезанные фото сохраняют кадрирование. PNG и WebP с прозрачностью при преобразовании в JPEG получают белый фон.';
-  $('diskVerified').textContent=!n?'Добавьте фотографии с компьютера или Диска.':batch?'Файлы для этой партии подготовлены. Формат зафиксирован.':canGoDisk()?'Все '+n+' фото прошли проверку. При смене формата повторно проверим точное совпадение файлов и пикселей.':verified+' из '+n+' фото проверено. Можно загрузить текущие фотографии без обязательной проверки; необработанные фото не обрезаются.';
+ const n=files.length,verified=files.filter(f=>f.verified&&f.processed).length,auto=$('avitoOptimize').checked;
+ const locked=busy||checking||processing||!!batch||exited;
+ $('avitoOptimize').disabled=locked;$('diskFormat').disabled=locked;
+ const fmt=$('diskFormat');if(auto&&!['jpeg','jpg'].includes(fmt.value))fmt.value='jpeg';
+ for(const option of (fmt.options||[]))option.disabled=auto&&!['jpeg','jpg'].includes(option.value);
+ $('diskFormatHint').textContent=auto?'Оптимизация включена: сохраняем пропорции, не увеличиваем маленькие фото. Для PNG/WebP с прозрачностью используется белый фон.':'Качество перекодирования JPEG / WebP: '+Math.round(Number($('prepQuality').value)*100)+'%. Обрезанные фото сохраняют кадрирование. PNG и WebP с прозрачностью при преобразовании в JPEG получают белый фон.';
+ $('diskVerified').textContent=!n?'Добавьте фотографии с компьютера или Диска.':batch?'Файлы для этой партии подготовлены. Формат и оптимизация зафиксированы.':canGoDisk()?'Все '+n+' фото прошли проверку. После оптимизации снова проверим точное совпадение файлов и пикселей.':verified+' из '+n+' фото проверено. Можно загрузить фотографии без обрезки.';
 }
-$('diskFormat').onchange=()=>{if(batch||busy)return;files.forEach(f=>delete f.uploadFile);render();};
+$('avitoOptimize').onchange=()=>{if(batch||busy)return;clearUploadPreparation();render();};
+$('diskFormat').onchange=()=>{if(batch||busy)return;clearUploadPreparation();render();};
 async function convertUpload(file,format){
  const ext=fileExt(file),ending=format==='source'?ext:format,type=formatMime(ending);
  if(!type||!formatMime(ext))throw Error('Неподдерживаемый формат фотографии');
@@ -194,25 +218,32 @@ async function convertUpload(file,format){
  }finally{image?.close();if(canvas){canvas.width=0;canvas.height=0;}}
 }
 async function prepareUploads(){
- const format=$('diskFormat').value,check=canGoDisk(),usedFiles=new Set(),usedPixels=new Set(),prepared=[];
+ const auto=$('avitoOptimize').checked,format=auto&&$('diskFormat').value!=='jpg'?'jpeg':$('diskFormat').value,
+ check=canGoDisk(),usedFiles=new Set(),usedPixels=new Set(),prepared=[];
  for(let i=0;i<files.length;i++){
    if(stop)return;
-   let f=files[i];$('progressText').textContent='Подготовка формата '+(i+1)+' из '+files.length;
+   const f=files[i];$('progressText').textContent=(auto?'Оптимизация ':'Подготовка формата ')+(i+1)+' из '+files.length;
    try{
-     let input=f.file,result=await convertUpload(input,format);
-     if(check){
-       let hash=f.fileHash,pixels=f.pixelHash;
-       if(formatMime(fileExt(input))!==formatMime(fileExt(result))){
+     let input=f.file,ceiling=AVITO_LONG;
+     for(let attempt=0;;attempt++){
+       if(stop)return;
+       const opt=auto?await optimizeForAvito(input,format,ceiling):null;
+       const result=opt?opt.file:await convertUpload(input,format),hash=await fileDigest(result);
+       let pixels=f.pixelHash;
+       if(check&&hash!==f.fileHash){
          const bmp=await createImageBitmap(result),canvas=document.createElement('canvas');
-         try{hash=await fileDigest(result);pixels=await pixelDigest(result,canvas,bmp.width,bmp.height);}finally{bmp.close();canvas.width=0;canvas.height=0;}
+         try{pixels=await pixelDigest(result,canvas,bmp.width,bmp.height);}finally{bmp.close();canvas.width=0;canvas.height=0;}
        }
-       if(usedFiles.has(hash)||usedPixels.has(pixels))throw Error('После смены формата возникло точное совпадение. Выберите прежний формат или повторите обработку на этапе 1.');
-       usedFiles.add(hash);usedPixels.add(pixels);
+       if(check&&(usedFiles.has(hash)||usedPixels.has(pixels))){
+         if(!opt||attempt>=100||Math.max(opt.w,opt.h)<=1)throw Error('После оптимизации возникло точное совпадение. Повторите обработку фото или отключите автооптимизацию.');
+         ceiling=Math.max(opt.w,opt.h)-1;await new Promise(r=>setTimeout(r,0));continue;
+       }
+       if(check){usedFiles.add(hash);usedPixels.add(pixels);}
+       prepared.push({result,hash,info:opt?{w:opt.w,h:opt.h,quality:opt.quality,before:input.size}:null});break;
      }
-     prepared.push(result);
-   }catch(e){throw Error(f.file.name+': '+e.message);}
+   }catch(e){if(stop)return;throw Error(f.file.name+': '+e.message);}
  }
- if(!stop){files.forEach((f,i)=>{f.uploadFile=prepared[i];});render();}
+ if(!stop){files.forEach((f,i)=>{f.uploadFile=prepared[i].result;f.uploadHash=prepared[i].hash;f.uploadInfo=prepared[i].info;delete f.linkCheck;});render();}
 }
 
 const textEncoder=new TextEncoder();
@@ -420,7 +451,7 @@ function suiteView(next){
  $('dataView').classList.toggle('hide',!gen);
  document.querySelector('.hero h1').textContent=suiteTitles[next];
  document.querySelector('.hero p').textContent=suiteHints[next];
- $('stepBadge').textContent=gen?'DataBegins':next==='home'?'PhotoLink 4.0':next==='prep'?'Обработка':'Публикация';
+ $('stepBadge').textContent=gen?'DataBegins':next==='home'?'PhotoLink 4.1':next==='prep'?'Обработка':'Публикация';
  if(gen){
   for(const key of ['dates','lots','sku'])$(key+'Params').classList.toggle('hide',next!==key);
   showData();
@@ -486,6 +517,115 @@ $('dbCopy').onclick=async()=>{
 };
 $('dbSave').onclick=()=>{const r=results[section];if(r)save(r.text,suiteFilenames[section],'text/plain;charset=utf-8');};
 window.addEventListener('beforeunload',e=>{if(generating){e.preventDefault();e.returnValue='';}});
+
+// PhotoLink 4.1: automatically prepare smaller JPEGs for importing into Avito.
+const AVITO_LONG=2048, AVITO_BYTES=1500000, LINK_SLOW_MS=8000, LINK_TIMEOUT_MS=25000;
+function clearUploadPreparation(){for(const f of files){delete f.uploadFile;delete f.uploadHash;delete f.uploadInfo;delete f.linkCheck;}}
+async function optimizeForAvito(file,format,ceiling=AVITO_LONG){
+ const ext=fileExt(file),ending=format==='jpg'?'jpg':'jpeg';
+ if(!formatMime(ext))throw Error('Неподдерживаемый формат фотографии.');
+ await verifyStatic(file,ext);
+ let image,canvas;
+ try{
+   image=await createImageBitmap(file,{imageOrientation:'from-image'});
+   const iw=image.width,ih=image.height;
+   if(!iw||!ih||iw*ih>32000000||iw>16384||ih>16384)throw Error('Слишком большое разрешение (лимит 32 Мп, сторона до 16384 px).');
+   let long=Math.min(Math.max(iw,ih),ceiling,AVITO_LONG);
+   const name=file.name.replace(/\.[^.]+$/,'.'+ending);
+   if(long===Math.max(iw,ih)&&file.size<=AVITO_BYTES&&formatMime(ext)==='image/jpeg'){
+     return {file:ext===ending?file:new File([file],name,{type:'image/jpeg',lastModified:file.lastModified}),w:iw,h:ih,quality:null};
+   }
+   canvas=document.createElement('canvas');
+   for(;;){
+     if(stop)throw Error('Подготовка остановлена.');
+     const scale=long/Math.max(iw,ih),w=Math.max(1,Math.round(iw*scale)),h=Math.max(1,Math.round(ih*scale));
+     canvas.width=w;canvas.height=h;
+     const ctx=canvas.getContext('2d',{alpha:false,colorSpace:'srgb'});
+     if(!ctx)throw Error('Не удалось создать изображение.');
+     ctx.fillStyle='#fff';ctx.fillRect(0,0,w,h);
+     ctx.imageSmoothingEnabled=true;ctx.imageSmoothingQuality='high';
+     ctx.drawImage(image,0,0,w,h);
+     for(const q of [.90,.88,.86,.84,.82]){
+       if(stop)throw Error('Подготовка остановлена.');
+       const blob=await new Promise((ok,fail)=>canvas.toBlob(b=>b?ok(b):fail(Error('Не удалось сохранить JPEG.')),'image/jpeg',q));
+       if(blob.type!=='image/jpeg')throw Error('Браузер не поддерживает JPEG.');
+       if(blob.size<=AVITO_BYTES)return {file:new File([blob],name,{type:'image/jpeg',lastModified:Date.now()}),w,h,quality:q};
+     }
+     if(long<=1)throw Error('Не удалось уложить фото в 1,5 МБ.');
+     long=Math.max(1,Math.min(long-1,Math.floor(long*.86)));
+     await new Promise(r=>setTimeout(r,0));
+   }
+ }finally{image?.close();if(canvas){canvas.width=0;canvas.height=0;}}
+}
+function linkCheckSummary(){
+ const n=files.length,ok=files.filter(f=>f.linkCheck?.ok).length,slow=files.filter(f=>f.linkCheck?.ok&&f.linkCheck.slow).length;
+ const failed=files.filter(f=>f.linkCheck?.state==='error').length;
+ const published=files.filter(f=>f.link).length;
+ return {n,ok,slow,failed,published,complete:n>0&&ok===n&&files.every(f=>f.imageLink)};
+}
+function linkCheckLabel(c){
+ if(c?.state==='running')return 'Проверяем публичную ссылку…';
+ if(c?.ok)return (c.slow?'Медленный ответ · ':'Доступно · ')+'HTTP 200 · '+(c.ms/1000).toFixed(1)+' с · '+size(c.bytes);
+ if(c?.state==='error')return 'Ошибка · '+c.message;
+ return 'Ожидает проверки';
+}
+function linkCheckClass(c){return c?.ok?(c.slow?'warntext':'good'):c?.state==='error'?'bad':'hint';}
+async function inspectPublicPhoto(f){
+ if(!f.imageLink)throw Error('Сервер не вернул прямую ссылку на изображение.');
+ const u=new URL(f.imageLink);
+ if(u.origin!==base||!/^\/functions\/v1\/photolink\/image\/[A-Za-z0-9_-]+\/[a-f0-9]{64}\/photo\.(jpeg|jpg|png|webp)$/.test(u.pathname)||u.search||u.hash)throw Error('Некорректная ссылка на изображение.');
+ const expected=f.uploadFile||f.file,mime=formatMime(fileExt(expected)),start=performance.now();
+ let r;
+ try{r=await fetch(f.imageLink,{method:'GET',redirect:'error',cache:'no-store',credentials:'omit',signal:AbortSignal.timeout(LINK_TIMEOUT_MS)});}
+ catch(e){throw Error(e.name==='TimeoutError'||e.name==='AbortError'?'Тайм-аут ответа (25 с).':'Нет прямого ответа: сеть, перенаправление или CORS.');}
+ if(r.status!==200||r.redirected){await r.body?.cancel();throw Error(r.redirected?'Есть переадресация.':'HTTP '+r.status+'.');}
+ const type=(r.headers.get('content-type')||'').split(';')[0].trim().toLowerCase();
+ if(type!==mime||!r.body){await r.body?.cancel();throw Error('Сервер вернул не '+mime+'.');}
+ let reader=r.body.getReader(),chunks=[],bytes=0;
+ try{
+   for(;;){const {value,done}=await reader.read();if(done)break;bytes+=value.byteLength;
+     if(bytes>expected.size){await reader.cancel();throw Error('Размер скачанного файла отличается от загруженного.');}
+     chunks.push(value);
+   }
+ }catch(e){if(e.name==='TimeoutError'||e.name==='AbortError')throw Error('Тайм-аут скачивания (25 с).');throw e;}
+ finally{reader.releaseLock();}
+ const ms=performance.now()-start;
+ if(bytes!==expected.size)throw Error('Файл скачан не полностью или отличается по размеру.');
+ const blob=new Blob(chunks,{type});
+ const hash=f.uploadHash||await fileDigest(expected);
+ if(await fileDigest(blob)!==hash)throw Error('Содержимое фото отличается от загруженного.');
+ const bmp=await createImageBitmap(blob);try{if(!bmp.width||!bmp.height)throw Error('Файл не является читаемой фотографией.');}finally{bmp.close();}
+ return {state:'ok',ok:true,ms,bytes,slow:ms>LINK_SLOW_MS};
+}
+async function verifyPublishedPhotos(recheck=false){
+ const tasks=files.filter(f=>f.link&&(recheck||!f.linkCheck?.ok));
+ let next=0,finished=0;
+ for(const f of tasks)delete f.linkCheck;
+ const update=()=>{$('progressText').textContent='Проверка ссылок '+finished+' из '+tasks.length;render();};
+ update();
+ async function worker(){
+   while(!stop&&next<tasks.length){
+     const f=tasks[next++];f.linkCheck={state:'running'};render();
+     let error;
+     for(let attempt=0;attempt<(f.imageLink?2:1);attempt++){
+       try{f.linkCheck=await inspectPublicPhoto(f);error=null;break;}
+       catch(e){error=e;if(!attempt&&f.imageLink&&!stop)await new Promise(r=>setTimeout(r,900));else break;}
+     }
+     if(error)f.linkCheck={state:'error',ok:false,message:error.message||'Не удалось проверить ссылку.'};
+     finished++;update();
+   }
+ }
+ await Promise.all([worker(),worker()]);
+ const stat=linkCheckSummary();
+ $('progressText').textContent=stop?'Проверка остановлена':stat.complete?'Фотографии и ссылки проверены':'Проверено '+stat.ok+' из '+stat.n;
+ if(stat.complete)note('outputStatus',stat.slow?'Все ссылки доступны. '+stat.slow+' с медленным ответом — проверьте повторно при необходимости.':'Все ссылки проверены, можно копировать.',stat.slow?'warntext':'good');
+ else note('outputStatus',stop?'Проверка остановлена. Можно продолжить.':'Не все ссылки готовы. Повторите проверку или дозагрузите файлы.','bad');
+}
+$('recheckLinks').onclick=async()=>{
+ if(busy||checking||processing||exited||generating||!files.some(f=>f.link))return;
+ busy=true;stop=false;render();
+ try{await verifyPublishedPhotos(true);}finally{busy=false;stop=false;render();}
+};
 
 switchView('prep');suiteView('home');resumeSession();
 
